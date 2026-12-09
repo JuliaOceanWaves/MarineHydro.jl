@@ -127,18 +127,51 @@ function Mesh(mesh::PyObject)
     return mesh
 end
 
+# function StaticArraysMesh(mesh::PyObject)
+#     mesh = StaticArraysMesh(
+#         [SVector(v[1], v[2], v[3]) for v in eachrow(mesh.vertices)],
+#         [SVector(f[1], f[2], f[3], f[4]) .+ 1 for f in eachrow(mesh.faces)],
+#         [SVector(c[1], c[2], c[3]) for c in eachrow(mesh.faces_centers)],
+#         [SVector(n[1], n[2], n[3]) for n in eachrow(mesh.faces_normals)],
+#         mesh.faces_areas,
+#         mesh.faces_radiuses,
+#         mesh.nb_vertices,
+#         mesh.nb_faces
+#     )
+#     return mesh
+# end
+
 function StaticArraysMesh(mesh::PyObject)
-    mesh = StaticArraysMesh(
-        [SVector(v[1], v[2], v[3]) for v in eachrow(mesh.vertices)],
-        [SVector(f[1], f[2], f[3], f[4]) .+ 1 for f in eachrow(mesh.faces)],
-        [SVector(c[1], c[2], c[3]) for c in eachrow(mesh.faces_centers)],
-        [SVector(n[1], n[2], n[3]) for n in eachrow(mesh.faces_normals)],
-        mesh.faces_areas,
-        mesh.faces_radiuses,
-        mesh.nb_vertices,
-        mesh.nb_faces
-    )
-    return mesh
+    # 1. Convert Python properties into standard, concrete Julia matrices/vectors
+    verts_mat   = convert(Matrix{Float64}, mesh.vertices)
+    faces_mat   = convert(Matrix{Int}, mesh.faces)
+    centers_mat = convert(Matrix{Float64}, mesh.faces_centers)
+    normals_mat = convert(Matrix{Float64}, mesh.faces_normals)
+    
+    areas_vec   = convert(Vector{Float64}, mesh.faces_areas)
+    radii_vec   = convert(Vector{Float64}, mesh.faces_radiuses)
+    
+    n_verts = Int(mesh.nb_vertices)
+    n_faces = Int(mesh.nb_faces)
+
+    # 2. Construct SVectors from concrete Julia types
+    verts = [SVector{3, Float64}(verts_mat[i, 1], verts_mat[i, 2], verts_mat[i, 3]) 
+             for i in 1:n_verts]
+
+    # Convert 0-based Python indices to 1-based Julia Int indices
+    faces = [SVector{4, Int}(faces_mat[i, 1] + 1, 
+                             faces_mat[i, 2] + 1, 
+                             faces_mat[i, 3] + 1, 
+                             faces_mat[i, 4] + 1) 
+             for i in 1:n_faces]
+
+    centers = [SVector{3, Float64}(centers_mat[i, 1], centers_mat[i, 2], centers_mat[i, 3]) 
+               for i in 1:n_faces]
+
+    normals = [SVector{3, Float64}(normals_mat[i, 1], normals_mat[i, 2], normals_mat[i, 3]) 
+               for i in 1:n_faces]
+
+    return StaticArraysMesh(verts, faces, centers, normals, areas_vec, radii_vec, n_verts, n_faces)
 end
 
 # `Mesh` stores 0-based faces (Capytaine convention). StaticArraysMesh is 1-based.
@@ -361,7 +394,7 @@ function axisymmetric_mesh(profile::Meshes.Rope, n_theta::Integer=72)
             for i in 0:(n_theta-1)
                 i3 = start_2 + i
                 i4 = start_2 + mod(i + 1, n_theta)
-                push!(connec, Meshes.connect((ir0, i3, i4), Triangle))
+                push!(connec, Meshes.connect((ir0, i3, i4), Meshes.Triangle))
             end
         elseif size_2 == 1
             ir0 = start_2
@@ -384,11 +417,37 @@ function axisymmetric_mesh(profile::Meshes.Rope, n_theta::Integer=72)
     return Meshes.SimpleMesh(points, connec)
 end
 
+function axisymmetric_mesh(
+        r_vals::Vector = [1.0, 1.0, 1.0],
+        z_vals::Vector = [1e-3, -0.5, -1.0],
+        n_theta = 72,
+        show_plot=false
+        )
+
+    profile = axisymmetric_profile(r_vals,z_vals)
+    mesh = axisymmetric_mesh(profile, n_theta)
+    MHmesh = Mesh(mesh)
+
+    if show_plot
+        plot_mesh(mesh, profile)
+    end
+        
+    return MHmesh
+end
+
+function axisymmetric_profile(
+    r_vals::Vector = [1.0, 1.0, 1.0],
+    z_vals::Vector = [1e-3, -0.5, -1.0]
+)
+    points = [Meshes.Point(r, z) for (r, z) in zip(r_vals, z_vals)]
+    return Meshes.Rope(points)
+end
+
 function wavebot_profile(
-    cylinder_height::Union{Length,Number}=0.16m,
-    frustum_height::Union{Length,Number}=0.37m,
-    top_radius::Union{Length,Number}=0.88m,
-    bottom_radius::Union{Length,Number}=0.35m;
+    cylinder_height=0.16m,
+    frustum_height=0.37m,
+    top_radius=0.88m,
+    bottom_radius=0.35m;
     n_points::NTuple{3,Integer}=(5, 10, 5),
 )
     R = promote_type(typeof(top_radius), typeof(bottom_radius))
@@ -430,23 +489,26 @@ function Mesh(mesh::Meshes.SimpleMesh)
     z_vals = [ustrip.(v.coords.z) for v in verts]
     vertices_mat = hcat(x_vals,y_vals,z_vals)
 
+    T = eltype(vertices_mat)
+
     # get faces
     connec = Meshes.topology(mesh).connec
     n_faces = length(connec)
-    faces_mat = zeros(Number, n_faces, 4)
+    faces_mat = zeros(Int, n_faces, 4)
     for i in 1:n_faces
         inds = Meshes.indices(connec[i])
-        inds_vec = collect(inds)
-        if length(inds)==3 # triangle element (repeat last vertex like cpt)
-            faces_mat[i, :] = vcat(inds_vec,inds_vec[3]) 
+        if length(inds) == 3
+            faces_mat[i, 1] = inds[1]
+            faces_mat[i, 2] = inds[2]
+            faces_mat[i, 3] = inds[3]
+            faces_mat[i, 4] = inds[3]
         else
-            faces_mat[i, :] = inds_vec
+            faces_mat[i, 1] = inds[1]
+            faces_mat[i, 2] = inds[2]
+            faces_mat[i, 3] = inds[3]
+            faces_mat[i, 4] = inds[4]
         end
-        # faces_mat[i, 1:length(inds)] .= inds
     end
-
-    # get areas
-    areas_vec = ustrip.(Meshes.area.(mesh))
 
     # get nvertices
     nvertices = length(vertices_mat[:,1])
@@ -455,18 +517,23 @@ function Mesh(mesh::Meshes.SimpleMesh)
     nfaces = length(faces_mat[:,1])
 
     # get centers and normals (area centroid, not verex centroid)
-    center_mat = zeros(Number, nfaces,3)
-    normals_mat = zeros(Number, nfaces,3)
-    radii_vec = zeros(Number, nfaces)
+    center_mat  = zeros(T, nfaces, 3)
+    normals_mat = zeros(T, nfaces, 3)
+    radii_vec   = zeros(T, nfaces)
+    # areas are computed from vertices_mat rather than Meshes.area.(mesh): broadcasting
+    # over a mixed triangle/quad mesh collects a Union-typed vector, which Enzyme rejects
+    areas_vec   = zeros(T, nfaces)
+
     for i in 1:nfaces
 
         # compute center
         faces_vec = faces_mat[i,:]
-        if faces_vec[end]==-1 # this is a triangle element
+        if faces_vec[3] == faces_vec[4] # this is a triangle element
             a = vertices_mat[faces_vec[1],:]
             b = vertices_mat[faces_vec[2],:]
             c = vertices_mat[faces_vec[3],:]
             center_vec = (a+b+c)/3
+            areas_vec[i] = 0.5 * norm(cross(b-a, c-a))
         else # this is a quadrilateral element
             a = vertices_mat[faces_vec[1],:]
             b = vertices_mat[faces_vec[2],:]
@@ -477,6 +544,7 @@ function Mesh(mesh::Meshes.SimpleMesh)
             c1 = (a+b+c)/3
             c2 = (a+c+d)/3
             center_vec = (c1*area1 + c2*area2) / (area1 + area2)
+            areas_vec[i] = area1 + area2
         end
         center_mat[i,:] = center_vec
 
