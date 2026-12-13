@@ -395,6 +395,12 @@ Attach `DimensionalData` dimension labels to a NamedTuple of hydrodynamic
 coefficient arrays, returning a `DimStack`. Label after AD, not through it:
 reverse-mode engines should differentiate `hydrodynamic_coefficients` and the
 primal and gradient arrays can each be labeled here.
+
+Radiation arrays are labeled `(influenced_dofs, radiating_dofs, wave_frequencies,
+forward_speeds)` when `parameters` has no `forward_speeds` entry, and gain a
+trailing `wave_directions` dimension whenever `forward_speeds` is given (even
+`[0.0]`), matching the raw layout of `hydrodynamic_coefficients`. Force arrays
+are `(influenced_dofs, wave_frequencies, wave_directions, forward_speeds)`.
 """
 function label_hydrodynamic_coefficients(data::NamedTuple, parameters::NamedTuple,
         floatingbody::FloatingBody)
@@ -414,7 +420,10 @@ function label_hydrodynamic_coefficients(data::NamedTuple, parameters::NamedTupl
 
     if !isempty(added_mass_data)
         rad_dofs = collect(parameters.radiating_dofs)
-        if forward_speeds == [0] || forward_speeds == [0.0]
+        # Mirror `_pack_radiation_grid`: the raw arrays carry a trailing
+        # wave_directions axis whenever `forward_speeds` is given (even `[0.0]`),
+        # and are 4-D only when it is omitted.
+        if !(:forward_speeds in keys(parameters))
             radiation_dims = (Dim{:influenced_dofs}(inf_dofs),
                 Dim{:radiating_dofs}(rad_dofs),
                 Dim{:wave_frequencies}(omegas),

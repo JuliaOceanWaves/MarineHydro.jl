@@ -33,6 +33,7 @@ end
         @time @safetestset "Consistency with analytical solutions" include("consistency_with_analytical_solutions.jl")
         @time @safetestset "Forward speed" include("forward_speed_tests.jl")
         @time @safetestset "Irregular frequency removal" include("irregular_frequency_removal.jl")
+        @time @safetestset "Labeling" include("labeling.jl")
     end
 
     if GROUP == "All" || GROUP == "Differentiation"
