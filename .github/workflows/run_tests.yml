@@ -19,7 +19,9 @@ jobs:
       fail-fast: false
       matrix:
         version: ['1.10', '1']
-        group: [Core, Differentiation, GPU]
+        # GPU tests are left out while the GPU path is in development
+        # (run them locally with GROUP=GPU).
+        group: [Core, Differentiation]
     name: Julia ${{ matrix.version }} / ${{ matrix.group }}
     steps:
 

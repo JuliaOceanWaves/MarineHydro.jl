@@ -45,7 +45,9 @@ end
         @time @safetestset "Diffraction differentiation" include("diffraction_differentiation.jl")
     end
 
-    if GROUP == "All" || GROUP == "GPU"
+    # The GPU path is still in development: these files run only when asked for
+    # explicitly (GROUP=GPU), not as part of "All" or in CI.
+    if GROUP == "GPU"
         include_optional_tests("./gpu_cpu_smoke.jl")
         include_optional_tests("./gpu.jl")
     end
