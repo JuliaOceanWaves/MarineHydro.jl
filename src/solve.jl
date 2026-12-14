@@ -58,6 +58,22 @@ end
 # `solve(prob)` / `solve(prob, DirectBEM())` — same name as the linear-system
 # `solve(D, S, bc)`, dispatched on the first argument.
 function solve(problem::LinearPotentialFlowProblem, formulation::BEMFormulation=DirectBEM())
+    return _solve(_solve_entry_barrier(problem), formulation)
+end
+
+# On Julia >= 1.11 (seen on Linux / 1.13 with Enzyme 0.13), Enzyme reverse mode
+# miscompiles a fully inferred `solve` of a problem on a `StaticArraysMesh`: the
+# augmented primal reads a bad pointer and segfaults in the first array access
+# (`radiation_bc`). Calling `_solve` through an inference barrier makes Enzyme
+# differentiate it behind a dynamic dispatch, which works and gives the same
+# gradient. Dense `Mesh` problems (Zygote) and Julia 1.10 are left as they were.
+_solve_entry_barrier(problem) = problem
+@static if VERSION >= v"1.11"
+    _solve_entry_barrier(problem::Union{RadiationProblem{T, B}, DiffractionProblem{T, B}}) where {
+        T, B <: FloatingBody{<:StaticArraysMesh}} = Base.inferencebarrier(problem)
+end
+
+function _solve(problem::LinearPotentialFlowProblem, formulation::BEMFormulation)
     omega, wavenumber = _problem_omega_k(problem)
     check_array_nans("omega", omega)
     mesh, hull_mask = _mesh_including_lid(problem)
