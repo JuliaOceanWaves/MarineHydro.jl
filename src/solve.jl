@@ -51,7 +51,8 @@ function _finish_solve(problem, omega, wavenumber, S, D, mesh, hull_mask, bc, fo
     pressure_on_hull = _maybe_forward_speed_pressure(problem, wavenumber, mesh, hull_mask,
         sources, pressure[hull_mask], formulation)
     forces = integrate_pressure(problem.floatingbody, problem.influenced_dofs, pressure_on_hull)
-    return make_result(problem, forces)
+    # See `_enzyme_infer_barrier` (Julia 1.10 + Enzyme).
+    return _enzyme_infer_barrier(make_result(problem, forces))
 end
 
 # `solve(prob)` / `solve(prob, DirectBEM())` — same name as the linear-system

@@ -151,6 +151,18 @@ function compute_encountered_values(omega, beta, forward_speed, g=SETTINGS.g)
 end
 
 
+# The forces' NamedTuple keys come from a runtime `Vector{Symbol}`, so anything
+# holding them is only partly inferred (e.g. `NamedTuple{_A, Tuple{Vararg{T,N}}}`).
+# On Julia 1.10, Enzyme's activity analysis of such a type throws "type does not
+# have a definite number of fields". An inference barrier makes Enzyme see `Any`
+# (handled with runtime activity) instead. Julia >= 1.11 copes with the partial
+# type, so values pass through unchanged there.
+@static if VERSION < v"1.11"
+    _enzyme_infer_barrier(x) = Base.inferencebarrier(x)
+else
+    _enzyme_infer_barrier(x) = x
+end
+
 function integrate_pressure(floatingbody::FloatingBody, influenced_dofs::Vector{Symbol}, pressure)
     mesh = floatingbody.mesh
 
@@ -159,7 +171,7 @@ function integrate_pressure(floatingbody::FloatingBody, influenced_dofs::Vector{
         for dof_symbol in influenced_dofs
     ]
     forces = NamedTuple{Tuple(influenced_dofs)}(Tuple(force_values))
-    return forces
+    return _enzyme_infer_barrier(forces)
 end
 
 function _integrate_dof_pressure(mesh::Mesh, dof_mat, pressure)
