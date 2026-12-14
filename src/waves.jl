@@ -212,10 +212,13 @@ end
 
 _normal_displacement(mesh::Mesh, dof_mat) = sum(mesh.normals .* dof_mat, dims=2)
 
+# `zeros`, not `undef`, and no `@inbounds`: Enzyme reverse mode segfaulted here
+# on Linux / Julia 1.13 (forward-speed radiation problem on a StaticArraysMesh),
+# and uninitialized memory also defeats its type analysis on Julia 1.10.
 function _normal_displacement(mesh::StaticArraysMesh, dof_mat)
     T = promote_type(eltype(mesh.areas), eltype(dof_mat))
-    out = Vector{T}(undef, mesh.nfaces)
-    @inbounds for i in 1:mesh.nfaces
+    out = zeros(T, mesh.nfaces)
+    for i in 1:mesh.nfaces
         n = mesh.normals[i]
         out[i] = n[1] * dof_mat[i, 1] + n[2] * dof_mat[i, 2] + n[3] * dof_mat[i, 3]
     end
