@@ -487,7 +487,15 @@ function Mesh(mesh::Meshes.SimpleMesh)
     x_vals = [ustrip.(v.coords.x) for v in verts]
     y_vals = [ustrip.(v.coords.y) for v in verts]
     z_vals = [ustrip.(v.coords.z) for v in verts]
-    vertices_mat = hcat(x_vals,y_vals,z_vals)
+    # Explicit fill, not `hcat(x_vals, y_vals, z_vals)`: on Julia 1.13 Enzyme
+    # reverse mode miscompiles Base's varargs `hcat(::Vector...)` (BoundsError
+    # on the argument tuple).
+    vertices_mat = Matrix{promote_type(eltype(x_vals), eltype(y_vals), eltype(z_vals))}(undef, length(verts), 3)
+    for i in eachindex(x_vals)
+        vertices_mat[i, 1] = x_vals[i]
+        vertices_mat[i, 2] = y_vals[i]
+        vertices_mat[i, 3] = z_vals[i]
+    end
 
     T = eltype(vertices_mat)
 
