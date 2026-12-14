@@ -165,10 +165,11 @@ end
 # Every case is its own nested testset, so a failure prints the exact
 # combination and the output entry / input that disagree.
 #
-# By default only a representative subset runs (every option appears at
-# least once; see `in_default_tier`). Set MH_EXHAUSTIVE_AD=true to run every
-# combination: Enzyme compiles once per Green's function tuple (minutes) and
-# ExactGuevelDelhommeau takes seconds per solve, so the full set takes hours.
+# By default only a representative subset runs (see `in_default_tier`); it
+# leaves out ExactGuevelDelhommeau, whose ForwardDiff cases exhaust memory.
+# Set MH_EXHAUSTIVE_AD=true to run every combination: Enzyme compiles once per
+# Green's function tuple (minutes) and ExactGuevelDelhommeau is very slow and
+# memory-hungry under AD, so the full set takes many hours.
 #
 # Note, for differentiating wrt mesh (radial panel position),
 # GZ within rankine.jl has zero value but nonzero partials
@@ -319,10 +320,11 @@ end
 # and input is exercised at least once, while keeping the run to minutes.
 function in_default_tier(ad, rankine, wave, bem, shape, input)
     if ad == "ForwardDiff"
-        wave == "GFWu" && return true
-        # ExactGuevelDelhommeau takes seconds per solve: one case per BEM method.
-        return shape == "frustum" && ((rankine == "DelhommeauRankine" && bem == "Indirect" && input === :frequency) ||
-                                      (rankine == "Rankine" && bem == "Direct" && input === :mesh))
+        # ExactGuevelDelhommeau is exhaustive-only (MH_EXHAUSTIVE_AD=1): under
+        # ForwardDiff its adaptive HCubature integration grows without bound, so
+        # each case runs for 1.5-2 h and ends in OutOfMemoryError on a 16 GB machine
+        # (which also kills CI runners).
+        return wave == "GFWu"
     end
     # Enzyme: one compile per Green's function tuple, so two formulations only.
     wave == "GFWu" || return false
