@@ -1,3 +1,6 @@
-# Python requirements for the tests
+# Python requirements for the tests (pinned to the local development stack)
 capytaine==2.2.1
-
+numpy==2.0.1
+scipy==1.14.0
+xarray==2025.1.1
+pandas==2.2.3

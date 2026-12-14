@@ -35,6 +35,14 @@ jobs:
     - name: Drop committed Manifests
       run: rm -f Manifest.toml test/Manifest.toml
 
+    # Pin the Python stack to the versions used for local development: the
+    # runner's default Python (3.14) with newer numpy/scipy gave different
+    # Capytaine meshes/results from Windows on the irregular-frequency tests.
+    - name: Setup Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+
     - name: Install Capytaine
       run: |
          python -m venv /home/runner/.capy-venv
