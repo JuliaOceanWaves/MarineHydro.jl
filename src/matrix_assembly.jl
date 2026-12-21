@@ -28,11 +28,15 @@ function assemble_matrices_comprehension(green_functions, mesh, wavenumber; dire
 
             # (n' * norm_vec)=1 when n==panel normal vector. When all_normals is provided (for forward speed problems), this is not always the case.
             jump = include_identity ? (constant * (n' * norm_vec)) : zero(Complex{T})
+
+
             jump - 1/2τ̅ * Complex{T}(n' * integral_gradient(green_functions, element_i, element_j, wavenumber; with_respect_to_first_variable=!direct))
         end for i in 1:mesh.nfaces, j in 1:mesh.nfaces]
 
     return S, D
 end
+
+
 
 function assemble_matrices_explicit_both(green_functions, mesh, wavenumber; direct=true)
     # Benchmark-only variant using `both_integral_and_integral_gradient`.
@@ -396,12 +400,18 @@ _mulvec(S, bc) = S * bc
 function linsolve(A, b)
     if eltype(real(A)) <: ForwardDiff.Dual
         return A \ b
-    elseif A isa Array
+    elseif A isa Array    
         return _linearsolve(A, b)
     else
         return gpu_linsolve(A, b)
     end
 end
+
+
+
+
+
+
 
 # Primal LinearSolve. Use the returned `sol.u` (SciML/LinearSolve.jl#479).
 # Enzyme/Zygote never differentiate this body: ReverseAD intercepts

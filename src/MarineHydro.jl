@@ -33,7 +33,7 @@ include("green_functions/exact_Guevel_Delhommeau.jl")
 export ExactGuevelDelhommeau
 
 include("meshes.jl")
-export Mesh, StaticArraysMesh, smesh, element, combine_meshes, wavebot_mesh
+export Mesh, StaticArraysMesh, smesh, element, combine_meshes, wavebot_mesh, axisymmetric_mesh
 
 include("bodies.jl")
 export FloatingBody, combine_floatingbodies
@@ -62,6 +62,7 @@ export AiryBC, FroudeKrylovForce, DiffractionForce
 
 include("solve.jl")
 export solve, solve_problem, solve_all_problems
+export check_array_nans
 
 include("ad_rules.jl")
 include("ad_rules_geometry.jl")

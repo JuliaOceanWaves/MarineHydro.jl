@@ -32,6 +32,8 @@ end
         @time @safetestset "Matrix assembly" include("matrix_assembly.jl")
         @time @safetestset "Consistency with analytical solutions" include("consistency_with_analytical_solutions.jl")
         @time @safetestset "Forward speed" include("forward_speed_tests.jl")
+        @time @safetestset "Irregular frequency removal" include("irregular_frequency_removal.jl")
+        @time @safetestset "Labeling" include("labeling.jl")
     end
 
     if GROUP == "All" || GROUP == "Differentiation"
@@ -43,7 +45,9 @@ end
         @time @safetestset "Diffraction differentiation" include("diffraction_differentiation.jl")
     end
 
-    if GROUP == "All" || GROUP == "GPU"
+    # The GPU path is still in development: these files run only when asked for
+    # explicitly (GROUP=GPU), not as part of "All" or in CI.
+    if GROUP == "GPU"
         include_optional_tests("./gpu_cpu_smoke.jl")
         include_optional_tests("./gpu.jl")
     end

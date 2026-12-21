@@ -151,6 +151,18 @@ function compute_encountered_values(omega, beta, forward_speed, g=SETTINGS.g)
 end
 
 
+# The forces' NamedTuple keys come from a runtime `Vector{Symbol}`, so anything
+# holding them is only partly inferred (e.g. `NamedTuple{_A, Tuple{Vararg{T,N}}}`).
+# On Julia 1.10, Enzyme's activity analysis of such a type throws "type does not
+# have a definite number of fields". An inference barrier makes Enzyme see `Any`
+# (handled with runtime activity) instead. Julia >= 1.11 copes with the partial
+# type, so values pass through unchanged there.
+@static if VERSION < v"1.11"
+    _enzyme_infer_barrier(x) = Base.inferencebarrier(x)
+else
+    _enzyme_infer_barrier(x) = x
+end
+
 function integrate_pressure(floatingbody::FloatingBody, influenced_dofs::Vector{Symbol}, pressure)
     mesh = floatingbody.mesh
 
@@ -159,7 +171,7 @@ function integrate_pressure(floatingbody::FloatingBody, influenced_dofs::Vector{
         for dof_symbol in influenced_dofs
     ]
     forces = NamedTuple{Tuple(influenced_dofs)}(Tuple(force_values))
-    return forces
+    return _enzyme_infer_barrier(forces)
 end
 
 function _integrate_dof_pressure(mesh::Mesh, dof_mat, pressure)
@@ -200,10 +212,13 @@ end
 
 _normal_displacement(mesh::Mesh, dof_mat) = sum(mesh.normals .* dof_mat, dims=2)
 
+# `zeros`, not `undef`, and no `@inbounds`: Enzyme reverse mode segfaulted here
+# on Linux / Julia 1.13 (forward-speed radiation problem on a StaticArraysMesh),
+# and uninitialized memory also defeats its type analysis on Julia 1.10.
 function _normal_displacement(mesh::StaticArraysMesh, dof_mat)
     T = promote_type(eltype(mesh.areas), eltype(dof_mat))
-    out = Vector{T}(undef, mesh.nfaces)
-    @inbounds for i in 1:mesh.nfaces
+    out = zeros(T, mesh.nfaces)
+    for i in 1:mesh.nfaces
         n = mesh.normals[i]
         out[i] = n[1] * dof_mat[i, 1] + n[2] * dof_mat[i, 2] + n[3] * dof_mat[i, 3]
     end

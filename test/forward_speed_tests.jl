@@ -4,6 +4,7 @@ import ForwardDiff
 using PyCall
 using Test
 using DimensionalData
+using Enzyme
 cpt = pyimport("capytaine")
 
 const FS_HAS_ENZYME = try
