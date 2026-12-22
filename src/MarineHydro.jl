@@ -8,7 +8,6 @@ using LinearAlgebra: cross, dot, norm
 using DimensionalData
 using ChainRulesCore
 using KernelAbstractions
-import LinearSolve
 
 const τ̅ = 2π
 

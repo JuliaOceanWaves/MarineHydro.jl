@@ -14,12 +14,15 @@ module ReverseAD
 
 using ..MarineHydro: velocity_potential, velocity_derivatives, velocity_hessian,
     birk_phi_and_velocity, _linearsolve, _mulvec, gpu_linsolve, _backend_ldiv,
-    _zero_primal_keep_tangent
+    _zero_primal_keep_tangent, _single_shared_group
 using ChainRulesCore
 using ForwardDiff
 using LinearAlgebra
 using StaticArrays
 using Enzyme: EnzymeRules, Const, Active, Annotation
+
+# Integer bookkeeping that decides whether problems share matrices.
+EnzymeRules.inactive(::typeof(_single_shared_group), args...) = nothing
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -397,16 +400,20 @@ end
 # Linear solve: y = A \ b.  z = A' \ ȳ,  dA -= z y',  db += z
 # LinearSolve's own solve! EnzymeRules use transpose(y) and are ~2× off
 # on complex BEM; these rules intercept _linearsolve / gpu_linsolve instead.
+# `_linearsolve` factors A once: the forward solve and the adjoint solve
+# (`F' \ ȳ`, LAPACK getrs with 'C') share that LU. `b` may be N×k; the same
+# formulas then sum every column's contribution into dA.
 # ---------------------------------------------------------------------------
 
 function ChainRulesCore.rrule(::typeof(_linearsolve), A, b)
-    y = _linearsolve(A, b)
+    F = lu(A)
+    y = F \ b
     function _linearsolve_pullback(ȳ)
         ȳu = unthunk(ȳ)
         if ȳu isa AbstractZero
             return (NoTangent(), ZeroTangent(), ZeroTangent())
         end
-        λ = _linearsolve(A', ȳu)
+        λ = F' \ ȳu
         return (NoTangent(), -λ * y', λ)
     end
     return y, _linearsolve_pullback
@@ -419,12 +426,14 @@ function EnzymeRules.augmented_primal(
     A::Annotation{<:Array},
     b::Annotation{<:AbstractArray},
 ) where {RT}
-    cache_A = EnzymeRules.overwritten(config)[2] ? copy(A.val) : A.val
-    res = _linearsolve(cache_A, b.val)
+    # `lu` copies A, so the cached factorization is safe even if the caller
+    # overwrites A before the reverse pass.
+    F = lu(A.val)
+    res = F \ b.val
     dres = EnzymeRules.needs_shadow(config) ? _enzyme_zeros_like(res, config) : nothing
     retres = EnzymeRules.needs_primal(config) ? res : nothing
     cache_res = EnzymeRules.needs_primal(config) ? copy(res) : res
-    cache = (cache_res, dres, cache_A)
+    cache = (cache_res, dres, F)
     return EnzymeRules.augmented_rule_return_type(config, RT)(retres, dres, cache)
 end
 
@@ -436,12 +445,12 @@ function EnzymeRules.reverse(
     A::Annotation{<:Array},
     b::Annotation{<:AbstractArray},
 ) where {RT}
-    y, dys, cache_A = cache
+    y, dys, F = cache
     width = EnzymeRules.width(config)
     dys_t = width == 1 ? (dys,) : dys
     for i in 1:width
         dy = dys_t[i]
-        z = _linearsolve(cache_A', dy)
+        z = F' \ dy
         if !(A isa Const)
             dA = width == 1 ? A.dval : A.dval[i]
             dA .-= z * y'

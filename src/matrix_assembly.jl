@@ -394,36 +394,64 @@ function _mulvec(S::Array, bc::AbstractMatrix)
 end
 _mulvec(S, bc) = S * bc
 
-# Dual numbers use native `\` (ForwardDiff). CPU Array uses LinearSolve
-# LUFactorization. Reverse of that solve is the IFT in ReverseAD (same VJP
-# as Zygote; adjoint `y'`). GPU arrays use `gpu_linsolve`.
+# Dual numbers (ForwardDiff) use `_dual_linsolve`. CPU Array uses a dense LU;
+# reverse mode of that solve is the IFT in ReverseAD (same VJP for Zygote and
+# Enzyme; adjoint `y'`). GPU arrays use `gpu_linsolve`. `b` may be a vector or
+# an N×k matrix (one column per problem sharing `A`).
 function linsolve(A, b)
-    if eltype(real(A)) <: ForwardDiff.Dual
-        return A \ b
-    elseif A isa Array    
+    if _has_duals(A) || _has_duals(b)
+        return _dual_linsolve(A, b)
+    elseif A isa Array
         return _linearsolve(A, b)
     else
         return gpu_linsolve(A, b)
     end
 end
 
+# Primal dense LU solve (LAPACK getrf + getrs). Enzyme/Zygote never
+# differentiate this body: ReverseAD intercepts `_linearsolve`, factors once,
+# and reuses the factorization for the adjoint solve.
+_linearsolve(A, b) = lu(A) \ b
 
+_real_eltype(::Type{Complex{T}}) where {T} = T
+_real_eltype(::Type{T}) where {T} = T
+_has_duals(X) = _real_eltype(eltype(X)) <: ForwardDiff.Dual
 
-
-
-
-
-# Primal LinearSolve. Use the returned `sol.u` (SciML/LinearSolve.jl#479).
-# Enzyme/Zygote never differentiate this body: ReverseAD intercepts
-# `_linearsolve` and runs IFT with primal solves only.
-# Pass `u0` with `b`'s shape: LinearSolve's default is `similar(b, size(A,2))`,
-# which collapses an N×k RHS to a Vector and then `ldiv!` fails.
-function _linearsolve(A, b)
-    T = promote_type(eltype(A), eltype(b))
-    u0 = similar(b, T)
-    sol = LinearSolve.solve(LinearSolve.LinearProblem(A, b; u0), LinearSolve.LUFactorization())
-    return sol.u
+# ForwardDiff: from A x = b, A ∂x = ∂b − ∂A x. Factor the value of A once and
+# reuse it for the value and for every partial, instead of a generic LU on Dual
+# numbers. The result is the same Dual solution `A \ b` would give.
+function _dual_linsolve(A, b)
+    DA, Db = _real_eltype(eltype(A)), _real_eltype(eltype(b))
+    D = DA <: ForwardDiff.Dual ? DA : Db
+    # Duals with different tags (nested ForwardDiff): keep the generic solve.
+    if DA <: ForwardDiff.Dual && Db <: ForwardDiff.Dual &&
+            ForwardDiff.tagtype(DA) !== ForwardDiff.tagtype(Db)
+        return A \ b
+    end
+    # The tag is wrapped in a `Val` so non-type tags (e.g. `Dual{:t}`) work too.
+    T = Ref(Val(ForwardDiff.tagtype(D)))
+    F = lu(_dual_value.(T, A))
+    x = F \ _dual_value.(T, b)
+    ∂x = ntuple(i -> F \ (_dual_partial.(T, b, i) .- _dual_partial.(T, A, i) * x),
+        Val(ForwardDiff.npartials(D)))
+    return _make_dual.(T, x, ∂x...)
 end
+
+_dual_value(::Val{T}, x::ForwardDiff.Dual{T}) where {T} = ForwardDiff.value(x)
+_dual_value(::Val{T}, z::Complex{<:ForwardDiff.Dual{T}}) where {T} =
+    complex(ForwardDiff.value(real(z)), ForwardDiff.value(imag(z)))
+_dual_value(::Val, x::Number) = x
+
+_dual_partial(::Val{T}, x::ForwardDiff.Dual{T}, i) where {T} = ForwardDiff.partials(x, i)
+_dual_partial(::Val{T}, z::Complex{<:ForwardDiff.Dual{T}}, i) where {T} =
+    complex(ForwardDiff.partials(real(z), i), ForwardDiff.partials(imag(z), i))
+_dual_partial(::Val, x::Number, i) = zero(x)
+
+_make_dual(::Val{T}, v::Real, ps::Real...) where {T} =
+    ForwardDiff.Dual{T}(v, ForwardDiff.Partials(promote(ps...)))
+_make_dual(::Val{T}, v::Complex, ps::Complex...) where {T} = complex(
+    ForwardDiff.Dual{T}(real(v), ForwardDiff.Partials(promote(map(real, ps)...))),
+    ForwardDiff.Dual{T}(imag(v), ForwardDiff.Partials(promote(map(imag, ps)...))))
 
 gpu_linsolve(A, b) = _backend_ldiv(A, b)
 
@@ -444,8 +472,8 @@ function _uses_device_ldiv(A)
 end
 
 function solve(D, S, bc; direct::Bool=true)
-    # Keep an N×k (matrix) RHS intact so `_mulvec(::Array, ::AbstractMatrix)`
-    # and LinearSolve's `u0` see the correct shape; only flatten other shapes.
+    # Keep an N×k (matrix) RHS intact (one column per problem sharing D, S);
+    # only flatten other shapes.
     b = bc isa AbstractMatrix ? bc : vec(bc)
     if direct
         ϕ = linsolve(D, _mulvec(S, b))
