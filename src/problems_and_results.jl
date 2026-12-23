@@ -481,9 +481,55 @@ end
 function _hydro_one_frequency(floatingbody, parameters, ω, formulation)
     params1 = merge(parameters, (wave_frequencies = [ω],))
     problems = problems_from_data(params1, floatingbody)
-    radiation = solve(problems.radiation, formulation)
-    diffraction = solve(problems.diffraction, formulation)
+    radiation, diffraction = _solve_frequency(params1, problems.radiation, problems.diffraction, formulation)
     return assemble_hydrodynamic_coefficients(params1, floatingbody, radiation, diffraction)
+end
+
+# Solve one frequency's problems. When they all share one encounter wavenumber
+# (every zero-forward-speed case), assemble S and D once and solve every
+# problem against one LU factorization (`_solve_shared`). Otherwise (several
+# (U, β) pairs with U ≠ 0) solve problem by problem as before.
+#
+# Splitting a frequency into several shared groups and reordering the results
+# is correct for ForwardDiff, but Enzyme reverse (Julia 1.12, Enzyme 0.13)
+# fails to compile `hydrodynamic_coefficients` with that code present
+# ("Illegal calling convention fixup"), even when it never runs.
+function _solve_frequency(params, radiation, diffraction, formulation)
+    if _single_shared_group(params, length(radiation), length(diffraction))
+        return _solve_shared(radiation, diffraction, formulation)
+    end
+    return solve(radiation, formulation), solve(diffraction, formulation)
+end
+
+# Whether every problem has the same shared-matrix key. Keys come from grid
+# indices, never from comparing values: `==` on a Dual ignores its partials, so
+# two speeds equal in value but differentiated separately must not share
+# matrices. Integer bookkeeping only; Enzyme treats it as inactive (ad_rules.jl).
+function _single_shared_group(params, n_rad, n_dif)
+    n_rad + n_dif == 0 && return false
+    keys = vcat(_radiation_group_keys(params, n_rad), _diffraction_group_keys(params, n_dif))
+    return all(==(first(keys)), keys)
+end
+
+_shared_matrix_key(Us, iU, iβ) = Us[iU] == 0 ? (iU, 0) : (iU, iβ)
+
+# Layouts match `_make_radiation_grid` / `_make_diffraction` (β fastest).
+_radiation_group_keys(p::NamedTuple{K}, n) where K =
+    _radiation_group_keys(Val{(:forward_speeds in K)}(), p, n)
+_radiation_group_keys(::Val{false}, p, n) = fill((1, 0), n)
+function _radiation_group_keys(::Val{true}, p, n)
+    n == 0 && return NTuple{2,Int}[]
+    Us = p.forward_speeds
+    grid = CartesianIndices((length(p.wave_directions), length(p.radiating_dofs),
+        length(p.wave_frequencies), length(Us)))
+    return [_shared_matrix_key(Us, grid[i][4], grid[i][1]) for i in 1:n]
+end
+
+function _diffraction_group_keys(p, n)
+    n == 0 && return NTuple{2,Int}[]
+    Us = _speeds(p, p.wave_frequencies)
+    grid = CartesianIndices((length(p.wave_directions), length(p.wave_frequencies), length(Us)))
+    return [_shared_matrix_key(Us, grid[i][3], grid[i][1]) for i in 1:n]
 end
 
 function _stack_or_empty(xs, dim)

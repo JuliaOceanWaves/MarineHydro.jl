@@ -8,7 +8,6 @@ using LinearAlgebra: cross, dot, norm
 using DimensionalData
 using ChainRulesCore
 using KernelAbstractions
-import LinearSolve
 
 const τ̅ = 2π
 
@@ -62,7 +61,6 @@ export AiryBC, FroudeKrylovForce, DiffractionForce
 
 include("solve.jl")
 export solve, solve_problem, solve_all_problems
-export check_array_nans
 
 include("ad_rules.jl")
 include("ad_rules_geometry.jl")

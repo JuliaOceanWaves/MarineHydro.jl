@@ -75,72 +75,89 @@ end
 
 function _solve(problem::LinearPotentialFlowProblem, formulation::BEMFormulation)
     omega, wavenumber = _problem_omega_k(problem)
-    check_array_nans("omega", omega)
     mesh, hull_mask = _mesh_including_lid(problem)
-    check_array_nans("mesh.normals", mesh.normals)
     bc = _pad_hull_bc(vec(compute_bc(problem)), hull_mask)
-    check_array_nans("bc", bc)
     S, D = assemble_matrices(formulation.greens, _assembly_mesh(mesh), wavenumber; direct=is_direct(formulation))
-    check_array_nans("S", S)
-    check_array_nans("D", D)
-    # inspect_duals("S", S)
-    # inspect_duals("D", D)
     return _finish_solve(problem, omega, wavenumber, S, D, mesh, hull_mask, bc, formulation)
 end
 
+# ---------------------------------------------------------------------------
+# Problems that share matrices
+# ---------------------------------------------------------------------------
+# Radiation and diffraction problems on one body at one (encounter) wavenumber
+# use the same S and D (or K), so `_solve_shared` assembles them once, stacks
+# every problem's boundary condition as a column of one N×k right-hand side,
+# and solves all columns against a single LU factorization. Nothing is cached
+# between calls: S, D and the solution flow through ordinary arguments, so the
+# existing `_linearsolve` / `_mulvec` reverse rules add every column's
+# contribution into the gradients of S and D. The caller decides which problems
+# share matrices (see `_solve_frequency`); this function assumes they do.
 
-has_nan_dual(x::Real) = isnan(x)
-has_nan_dual(d::ForwardDiff.Dual) = isnan(ForwardDiff.value(d)) || any(isnan, ForwardDiff.partials(d))
-has_nan_dual(c::Complex) = has_nan_dual(real(c)) || has_nan_dual(imag(c))
+# One boundary-condition column per problem, padded onto hull + lid.
+_bc_columns(problems, hull_mask) =
+    reduce(hcat, [_pad_hull_bc(vec(compute_bc(p)), hull_mask) for p in problems])
 
-# 2. Support for StaticArrays / AbstractArrays / Iterables
-has_nan_dual(A::AbstractArray) = any(has_nan_dual, A)
-has_nan_dual(t::Tuple) = any(has_nan_dual, t)
+function _bc_matrix(radiation, diffraction, hull_mask)
+    isempty(radiation) && return _bc_columns(diffraction, hull_mask)
+    isempty(diffraction) && return _bc_columns(radiation, hull_mask)
+    return hcat(_bc_columns(radiation, hull_mask), _bc_columns(diffraction, hull_mask))
+end
 
-# Check entire arrays
-function check_array_nans(name, X)
-    tf = any(has_nan_dual, X)
-    if tf
-        println("$name contains NaN duals: ", tf)
+# Pick a concrete first problem so the shared method below is inferred. The
+# StaticArraysMesh inference barrier of `solve(problem)` applies here too.
+function _solve_shared(radiation::AbstractVector, diffraction::AbstractVector, formulation)
+    p1 = isempty(radiation) ? first(diffraction) : first(radiation)
+    return _solve_shared(_shared_entry_barrier(p1), radiation, diffraction, formulation)
+end
+
+# Julia 1.10 + Enzyme 0.13: once other Enzyme code has been compiled in the same
+# session (as in the test suite), compiling a fully inferred call into the
+# shared solve fails with "Illegal calling convention fixup". A dynamic
+# dispatch here (one per frequency) avoids it and gives the same gradient.
+@static if VERSION < v"1.11"
+    _shared_entry_barrier(p) = Base.inferencebarrier(p)
+else
+    _shared_entry_barrier(p) = _solve_entry_barrier(p)
+end
+
+function _solve_shared(p1, radiation, diffraction, formulation)
+    _, wavenumber = _problem_omega_k(p1)
+    mesh, hull_mask = _mesh_including_lid(p1)
+    direct = is_direct(formulation)
+    S, D = assemble_matrices(formulation.greens, _assembly_mesh(mesh), wavenumber; direct)
+    potential, sources = solve(D, S, _bc_matrix(radiation, diffraction, hull_mask); direct)
+    dphidx = _forward_speed_dphidx(p1, wavenumber, mesh, sources, potential, formulation)
+    n_rad = length(radiation)
+    # Empty kinds return the same typed empty vector as `solve(problems)`.
+    rad = isempty(radiation) ? solve(radiation, formulation) :
+        [_column_result(radiation[j], j, potential, dphidx, hull_mask) for j in eachindex(radiation)]
+    dif = isempty(diffraction) ? solve(diffraction, formulation) :
+        [_column_result(diffraction[j], n_rad + j, potential, dphidx, hull_mask) for j in eachindex(diffraction)]
+    return rad, dif
+end
+
+# ∂φ/∂x on every column for the forward-speed pressure term, with one K for the
+# whole group. At zero speed it is never read; returning `potential` keeps the
+# return type the same in both branches.
+function _forward_speed_dphidx(p1, wavenumber, mesh, sources, potential, formulation)
+    iszero(p1.forward_speed) && return potential
+    is_direct(formulation) && throw(ArgumentError(
+        "nonzero forward speed is not supported with the direct method; use IndirectBEM (direct = false)"))
+    _, K = assemble_matrices(formulation.greens, mesh, wavenumber; direct=false, all_normals=[1, 0, 0])
+    return _mulvec(K, sources)
+end
+
+function _column_result(problem, j, potential, dphidx, hull_mask)
+    omega, _ = _problem_omega_k(problem)
+    pressure = 1im * problem.rho * omega * potential[:, j]
+    pressure_on_hull = pressure[hull_mask]
+    if !iszero(problem.forward_speed)
+        pressure_on_hull = pressure_on_hull + problem.rho * problem.forward_speed * dphidx[hull_mask, j]
     end
+    forces = integrate_pressure(problem.floatingbody, problem.influenced_dofs, pressure_on_hull)
+    # See `_enzyme_infer_barrier` (Julia 1.10 + Enzyme).
+    return _enzyme_infer_barrier(make_result(problem, forces))
 end
-
-function check_elem_nans(x::Real)
-    return (isnan(x), false)
-end
-
-function check_elem_nans(x::ForwardDiff.Dual)
-    v_nan = isnan(ForwardDiff.value(x))
-    p_nan = any(isnan, ForwardDiff.partials(x))
-    return (v_nan, p_nan)
-end
-
-function check_elem_nans(x::Complex)
-    (v_r, p_r) = check_elem_nans(real(x))
-    (v_i, p_i) = check_elem_nans(imag(x))
-    return (v_r || v_i, p_r || p_i)
-end
-
-# Inspector function
-function inspect_duals(name, X)
-    println("--- Inspecting $name ---")
-    found_any = false
-    for idx in CartesianIndices(X)
-        elem = X[idx]
-        v_nan, p_nan = check_elem_nans(elem)
-        
-        if v_nan || p_nan
-            found_any = true
-            println("[$idx] Primal NaN? $v_nan | Partials NaN? $p_nan")
-            println("   -> Value: ", ForwardDiff.value(real(elem)) + ForwardDiff.value(imag(elem))*im)
-            println("   -> Full dual element: $elem")
-        end
-    end
-    if !found_any
-        println("   No NaNs detected in $name.")
-    end
-end
-
 
 
 function solve_problem(problem::LinearPotentialFlowProblem;
